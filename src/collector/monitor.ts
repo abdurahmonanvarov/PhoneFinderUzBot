@@ -20,6 +20,31 @@ const db = new Database("phonefinder.db");
 db.pragma("journal_mode = WAL");
 db.pragma("busy_timeout = 5000");
 
+// Jadvallar mavjudligini darhol ta'minlaymiz (Render yangi diskda xato bermasligi uchun)
+db.exec(`
+  CREATE TABLE IF NOT EXISTS channels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT UNIQUE NOT NULL,
+    added_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS listings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_username TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    model TEXT,
+    storage TEXT,
+    battery INTEGER,
+    price REAL,
+    contact TEXT,
+    raw_text TEXT NOT NULL,
+    post_url TEXT,
+    posted_at TEXT,
+    collected_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(source_username, message_id)
+  );
+`);
+
 const client = new TelegramClient(new StringSession(session), apiId, apiHash, {
   connectionRetries: 5,
 });
