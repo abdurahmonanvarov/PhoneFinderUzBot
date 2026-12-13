@@ -1,0 +1,20 @@
+CREATE TABLE IF NOT EXISTS listings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_username TEXT NOT NULL,
+  message_id INTEGER NOT NULL,
+  model TEXT,
+  storage TEXT,
+  battery INTEGER,
+  color TEXT,
+  condition TEXT,
+  price REAL,
+  region TEXT,
+  imei TEXT,
+  warranty TEXT,
+  contact TEXT,
+  raw_text TEXT NOT NULL,
+  post_url TEXT,
+  posted_at TEXT,
+  collected_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(source_username, message_id)
+);
