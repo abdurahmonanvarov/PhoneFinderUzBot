@@ -59,6 +59,8 @@ db.exec(`
     storage TEXT,
     battery INTEGER,
     price REAL,
+    installment TEXT,
+    locations TEXT,
     contact TEXT,
     raw_text TEXT NOT NULL,
     post_url TEXT,
@@ -89,6 +91,8 @@ interface Listing {
   storage: string | null;
   battery: number | null;
   price: number | null;
+  installment: string | null;
+  locations: string | null;
   contact: string | null;
   post_url: string | null;
   posted_at: string | null;
@@ -170,7 +174,7 @@ function getBrandKeyboard() {
 }
 
 // ==========================================
-// 7. QIDIRUV — MODELLAR
+// 7. QIDIRUV — MODELLAR (BARCHA MODELLARNI CHIQARISH)
 // ==========================================
 
 function getModels(brand: string): string[] {
@@ -193,9 +197,17 @@ function getModels(brand: string): string[] {
 function getModelKeyboard(models: string[]) {
   const keyboard = new InlineKeyboard();
 
-  models.slice(0, 20).forEach((model, index) => {
-    keyboard.text(model, `pf:model:${index}`).row();
+  // 2 ustunli qilib barcha modellarni chiroyli joylashtiramiz (Telegram 100 tagacha tugma oladi)
+  models.slice(0, 90).forEach((model, index) => {
+    keyboard.text(model, `pf:model:${index}`);
+    if (index % 2 === 1) {
+      keyboard.row();
+    }
   });
+
+  if (models.length % 2 === 1) {
+    keyboard.row();
+  }
 
   keyboard.text("⬅️ Brendlarni tanlash", "pf:back:brands");
 
@@ -303,19 +315,16 @@ function getListing(state: SearchState) {
 }
 
 // ==========================================
-// 11. QIDIRUV — NATIJA
+// 11. QIDIRUV — NATIJA FORMATI
 // ==========================================
 
 function formatListing(listing: Listing, index: number, total: number) {
   const isIphone = getBrand(listing.model) === "iphone";
 
   const lines = [
-    `📱 ${listing.model}`,
+    `📱 ${listing.model.toUpperCase()}`,
     "",
-    `💵 Narxi: ${
-      listing.price !== null ? `${listing.price}$` : "Ko'rsatilmagan"
-    }`,
-    `💾 Xotira: ${listing.storage ?? "Ko'rsatilmagan"}`,
+    `🧠 Xotira: ${listing.storage ?? "Ko'rsatilmagan"}`,
   ];
 
   if (isIphone) {
@@ -327,8 +336,24 @@ function formatListing(listing: Listing, index: number, total: number) {
   }
 
   lines.push(
-    `📞 Aloqa: ${listing.contact ?? "Ko'rsatilmagan"}`,
+    `💵 Narxi: ${
+      listing.price !== null ? `${listing.price}$` : "Ko'rsatilmagan"
+    }`,
+  );
+
+  // Muddatli to'lov bo'lsa qo'shamiz, bo'lmasa ko'rsatmaymiz
+  if (listing.installment) {
+    lines.push("", "📄 Muddatli to'lov bor:", listing.installment);
+  }
+
+  // Bir yoki bir nechta manzil bo'lsa ko'rsatamiz
+  if (listing.locations) {
+    lines.push("", `📍 ${listing.locations}`);
+  }
+
+  lines.push(
     "",
+    `📞 Buyurtma uchun: ${listing.contact ?? "Ko'rsatilmagan"}`,
     `📡 Manba: @${listing.source_username}`,
     `📄 E'lon: ${index + 1} / ${total}`,
   );
@@ -681,7 +706,7 @@ bot.callbackQuery(/^pf:brand:(.+)$/, async (ctx) => {
 
   await renderMessage(
     ctx,
-    `${brandLabel}\n\nModelni tanlang:`,
+    `${brandLabel} (${models.length} xil model mavjud)\n\nModelni tanlang:`,
     getModelKeyboard(models),
   );
 });
@@ -711,7 +736,7 @@ bot.callbackQuery(/^pf:model:(\d+)$/, async (ctx) => {
 
   await renderMessage(
     ctx,
-    `📱 Model: ${state.model}\n\n💾 Xotirani tanlang:`,
+    `📱 Model: ${state.model}\n\n🧠 Xotirani tanlang:`,
     getStorageKeyboard(),
   );
 });
@@ -740,7 +765,7 @@ bot.callbackQuery(/^pf:storage:(.+)$/, async (ctx) => {
   if (state.brand === "iphone") {
     await renderMessage(
       ctx,
-      `📱 Model: ${state.model}\n💾 Xotira: ${state.storage ?? "Barchasi"}\n\n🔋 Batareya yomkostini tanlang:`,
+      `📱 Model: ${state.model}\n🧠 Xotira: ${state.storage ?? "Barchasi"}\n\n🔋 Batareya yomkostini tanlang:`,
       getBatteryKeyboard(),
     );
     return;
@@ -841,7 +866,7 @@ bot.callbackQuery("pf:back:storage", async (ctx) => {
 
   await renderMessage(
     ctx,
-    `📱 Model: ${state.model}\n\n💾 Xotirani tanlang:`,
+    `📱 Model: ${state.model}\n\n🧠 Xotirani tanlang:`,
     getStorageKeyboard(),
   );
 });
@@ -857,8 +882,8 @@ bot.hears("ℹ️ Yordam", async (ctx) => {
       "1. Telefon qidirish tugmasini bosing.\n" +
       "2. Brend va modelni tanlang.\n" +
       "3. Xotirani belgilang (iPhone uchun yomkostni ham).\n" +
-      "4. Mos e'lonlar va narxlarni ko'ring.\n\n" +
-      "Har bir e'lonning original Telegram manbasi ham beriladi.",
+      "4. Mos e'lonlar, narxlar, muddatli to'lov va manzillarni ko'ring.\n\n" +
+      "Sotilgan telefonlar bazadan avtomatik o'chiriladi.",
     {
       reply_markup: userKeyboard(),
     },
@@ -959,7 +984,6 @@ bot.catch((error) => {
 
 async function startBot() {
   try {
-    // 1. Render.com uchun majburiy HTTP port (uyg'oq tutish uchun)
     const port = Number(process.env.PORT ?? 3000);
     http
       .createServer((_req, res) => {
@@ -970,13 +994,23 @@ async function startBot() {
         console.log(`Health-check server ${port}-portda ishga tushdi`);
       });
 
-    // 2. Render restart bo'lganda asosiy kanallar o'chib ketmasligi uchun
-    const defaultChannels = ["ego_uz", "icomfort_price"];
-    const insertChannel = db.prepare(
-      "INSERT OR IGNORE INTO channels (username) VALUES (?)",
-    );
-    for (const ch of defaultChannels) {
-      insertChannel.run(ch);
+    const envChannels = (process.env.CHANNELS ?? "")
+      .split(",")
+      .map((ch) => ch.trim().replace(/^@/, "").toLowerCase())
+      .filter((ch) => /^[a-zA-Z0-9_]{5,32}$/.test(ch));
+
+    if (envChannels.length > 0) {
+      const insertChannel = db.prepare(
+        "INSERT OR IGNORE INTO channels (username) VALUES (?)",
+      );
+      for (const ch of envChannels) {
+        insertChannel.run(ch);
+      }
+
+      const placeholders = envChannels.map(() => "?").join(", ");
+      db.prepare(
+        `DELETE FROM channels WHERE LOWER(username) NOT IN (${placeholders})`,
+      ).run(...envChannels);
     }
 
     console.log("PhoneFinder UZ ishga tushmoqda...");

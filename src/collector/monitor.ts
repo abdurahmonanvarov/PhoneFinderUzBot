@@ -3,6 +3,7 @@ import "dotenv/config";
 import { TelegramClient } from "telegram";
 import { StringSession } from "telegram/sessions/index.js";
 import { NewMessage } from "telegram/events/index.js";
+import { EditedMessage } from "telegram/events/EditedMessage.js";
 import Database from "better-sqlite3";
 
 import { parsePhoneListing } from "../parser/parser.js";
@@ -10,7 +11,7 @@ import { parsePhoneListing } from "../parser/parser.js";
 const apiId = Number(process.env.TELEGRAM_API_ID);
 const apiHash = process.env.TELEGRAM_API_HASH;
 const session = process.env.TELEGRAM_SESSION;
-const ttlDays = Number(process.env.LISTING_TTL_DAYS ?? 14);
+const ttlDays = Number(process.env.LISTING_TTL_DAYS ?? 5);
 
 if (!apiId || !apiHash || !session) {
   throw new Error("Telegram sozlamalari .env faylida to'liq emas!");
@@ -20,7 +21,6 @@ const db = new Database("phonefinder.db");
 db.pragma("journal_mode = WAL");
 db.pragma("busy_timeout = 5000");
 
-// Jadvallar mavjudligini darhol ta'minlaymiz (Render yangi diskda xato bermasligi uchun)
 db.exec(`
   CREATE TABLE IF NOT EXISTS channels (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -36,6 +36,8 @@ db.exec(`
     storage TEXT,
     battery INTEGER,
     price REAL,
+    installment TEXT,
+    locations TEXT,
     contact TEXT,
     raw_text TEXT NOT NULL,
     post_url TEXT,
@@ -45,24 +47,53 @@ db.exec(`
   );
 `);
 
+// Eski bazalarda yangi ustunlar yo'q bo'lsa avtomatik qo'shib qo'yamiz
+const existingColumns = db.prepare("PRAGMA table_info(listings)").all() as {
+  name: string;
+}[];
+const colNames = new Set(existingColumns.map((c) => c.name));
+
+if (!colNames.has("installment")) {
+  db.exec("ALTER TABLE listings ADD COLUMN installment TEXT;");
+}
+if (!colNames.has("locations")) {
+  db.exec("ALTER TABLE listings ADD COLUMN locations TEXT;");
+}
+
 const client = new TelegramClient(new StringSession(session), apiId, apiHash, {
   connectionRetries: 5,
 });
 
-const saveListing = db.prepare(`
-  INSERT OR IGNORE INTO listings (
+const upsertListing = db.prepare(`
+  INSERT INTO listings (
     source_username,
     message_id,
     model,
     storage,
     battery,
     price,
+    installment,
+    locations,
     contact,
     raw_text,
     post_url,
     posted_at
   )
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(source_username, message_id) DO UPDATE SET
+    model = excluded.model,
+    storage = excluded.storage,
+    battery = excluded.battery,
+    price = excluded.price,
+    installment = excluded.installment,
+    locations = excluded.locations,
+    contact = excluded.contact,
+    raw_text = excluded.raw_text
+`);
+
+const deleteListing = db.prepare(`
+  DELETE FROM listings
+  WHERE source_username = ? AND message_id = ?
 `);
 
 const channelIdToUsername = new Map<string, string>();
@@ -74,24 +105,39 @@ function normalizeChannelId(rawId: unknown): string {
   return str.replace(/^-100/, "").replace(/^-/, "");
 }
 
-function storeMessage(
+function processMessage(
   username: string,
   messageId: number,
   rawText: string,
   dateSeconds?: number,
 ): boolean {
   const parsed = parsePhoneListing(rawText);
+
+  // Agar postga "SOTILDI" deb yozilgan bo'lsa — bazadan darhol o'chiramiz!
+  if (parsed.isSold) {
+    const delRes = deleteListing.run(username, messageId);
+    if (delRes.changes > 0) {
+      console.log(
+        `🗑 Sotildi deb belgilandi va bazadan o'chirildi: @${username}/${messageId}`,
+      );
+    }
+    return false;
+  }
+
+  // Kamida model va narx aniqlanishi shart
   if (!parsed.model) return false;
 
   const postUrl = `https://t.me/${username}/${messageId}`;
 
-  const result = saveListing.run(
+  const result = upsertListing.run(
     username,
     messageId,
     parsed.model,
     parsed.storage,
     parsed.battery,
     parsed.price,
+    parsed.installment,
+    parsed.locations,
     parsed.contact,
     rawText,
     postUrl,
@@ -100,7 +146,7 @@ function storeMessage(
 
   if (result.changes > 0) {
     console.log(
-      `📱 Saqlandi: ${parsed.model} (${parsed.storage ?? "-"}) | ${
+      `📱 Saqlandi/Yangilandi: ${parsed.model} (${parsed.storage ?? "-"}) | ${
         parsed.battery !== null ? `${parsed.battery}%` : "-"
       } | ${parsed.price ?? "Narx yo'q"}$ | @${username}`,
     );
@@ -124,21 +170,20 @@ async function resolveChannel(channelUsername: string) {
 
     console.log(`🆕 @${username} (ID: ${normalizedId}) kuzatuvga qo'shildi!`);
 
-    const recentMessages = await client.getMessages(entity, { limit: 30 });
+    // Oxirgi 50 ta postni o'qib, barcha mavjud modellarni bazaga yuklaymiz
+    const recentMessages = await client.getMessages(entity, { limit: 50 });
     let savedCount = 0;
 
     for (const msg of recentMessages) {
       const text = msg.message?.trim();
       if (!text) continue;
-      if (storeMessage(username, msg.id, text, msg.date)) {
+      if (processMessage(username, msg.id, text, msg.date)) {
         savedCount++;
       }
     }
 
     if (savedCount > 0) {
-      console.log(
-        `📥 @${username} kanalidan ${savedCount} ta oldingi e'lon yuklandi.`,
-      );
+      console.log(`📥 @${username} kanalidan ${savedCount} ta e'lon yuklandi.`);
     }
   } catch (error) {
     console.error(`❌ @${username} kanaliga ulanib bo'lmadi:`, error);
@@ -198,6 +243,7 @@ export async function startMonitor() {
   await client.connect();
   console.log("✅ Telegram akkauntiga ulandi!");
 
+  // 1. Yangi xabarlarni ushlash
   client.addEventHandler(async (event) => {
     try {
       const message = event.message;
@@ -213,17 +259,43 @@ export async function startMonitor() {
 
       const normalizedId = normalizeChannelId(rawChatId);
       const username = channelIdToUsername.get(normalizedId);
-
       if (!username) return;
 
       const rawText = message.message?.trim();
       if (!rawText) return;
 
-      storeMessage(username, message.id, rawText, message.date);
+      processMessage(username, message.id, rawText, message.date);
     } catch (error) {
       console.error("Yangi xabarni qayta ishlashda xato:", error);
     }
   }, new NewMessage({}));
+
+  // 2. Tahrirlangan xabarlarni ushlash (agar postga "SOTILDI" deb qo'shilsa darhol o'chirish uchun)
+  client.addEventHandler(async (event) => {
+    try {
+      const message = event.message;
+      if (!message) return;
+
+      const rawChatId =
+        event.chatId ??
+        (message.peerId && "channelId" in message.peerId
+          ? message.peerId.channelId
+          : null);
+
+      if (!rawChatId) return;
+
+      const normalizedId = normalizeChannelId(rawChatId);
+      const username = channelIdToUsername.get(normalizedId);
+      if (!username) return;
+
+      const rawText = message.message?.trim();
+      if (!rawText) return;
+
+      processMessage(username, message.id, rawText, message.date);
+    } catch (error) {
+      console.error("Tahrirlangan xabarni qayta ishlashda xato:", error);
+    }
+  }, new EditedMessage({}));
 
   await syncChannels();
   cleanupOldListings();
