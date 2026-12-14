@@ -963,12 +963,19 @@ bot.command("removechannel", async (ctx) => {
 // 28. BUYRUQLAR MENYUSI
 // ==========================================
 
-bot.api.setMyCommands([
-  { command: "start", description: "Botni boshlash" },
-  { command: "admin", description: "Admin panel" },
-  { command: "addchannel", description: "Kanal qo'shish" },
-  { command: "removechannel", description: "Kanalni o'chirish" },
-]);
+bot.api
+  .setMyCommands([
+    { command: "start", description: "Botni boshlash" },
+    { command: "admin", description: "Admin panel" },
+    { command: "addchannel", description: "Kanal qo'shish" },
+    { command: "removechannel", description: "Kanalni o'chirish" },
+  ])
+  .catch((err) => {
+    console.error(
+      "Buyruqlar menyusini o'rnatishda vaqtinchalik xato:",
+      err.message,
+    );
+  });
 
 // ==========================================
 // 29. XATOLARNI USHLASH
