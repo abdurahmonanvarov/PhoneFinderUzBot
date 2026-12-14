@@ -19,6 +19,14 @@ function cleanLine(text: string): string {
     .trim();
 }
 
+// Kompyuter, noutbuk, planshet, soat va aksessuarlarni filtrlab tashlaydigan qoida
+function isNonPhoneDevice(text: string): boolean {
+  const nonPhoneRegex =
+    /\b(macbook|макбук|noutbuk|ноутбук|laptop|ultrabook|monoblok|моноблок|kompyuter|компьютер|pc|core\s*i[3579]|intel\s*core|ryzen|celeron|pentium|rtx\s*\d+|gtx\s*\d+|geforce|radeon|ssd|hdd|ddr[345]|videokarta|видеокарта|monitor|монитор|klaviatura|клавиатура|mishka|мышка|printer|принтер|ipad|айпад|planshet|планшет|galaxy\s*tab|mi\s*pad|apple\s*watch|galaxy\s*watch|smart\s*watch|airpods|earbuds|naushnik|наушник|playstation|ps4|ps5|xbox)\b/i;
+
+  return nonPhoneRegex.test(text);
+}
+
 function normalizeModelName(raw: string): string {
   const cleaned = raw.trim().replace(/\s+/g, " ");
 
@@ -77,12 +85,27 @@ function checkIsSold(text: string): boolean {
 }
 
 function findModel(text: string): string | null {
+  // Avval kompyuter/noutbuk/aksessuar ekanligini tekshiramiz — shunday bo'lsa darhol rad etamiz
+  if (isNonPhoneDevice(text)) {
+    return null;
+  }
+
   const flatText = text.replace(/\s+/g, " ");
 
   const patterns = [
-    /\biphone\s*\d{1,2}\s*(?:pro\s*max|pro|max|plus|mini|e)?\b/i,
-    /\b(?:samsung\s*)?(?:galaxy\s*)?(?:s|a|z|m|note)\s*\d{1,3}\s*(?:ultra|plus|fe|5g)?\b/i,
+    // iPhone modellari (iPhone 11 - iPhone 17 Pro Max, SE, XR, XS)
+    /\biphone\s*(?:\d{1,2}|se|xr|xs|x)\s*(?:pro\s*max|pro|max|plus|mini|e)?\b/i,
+
+    // Aniq Samsung yoki Galaxy nomi bilan kelgan modellar (Samsung S24 Ultra, Galaxy A55, Samsung M31 va h.k.)
+    /\b(?:samsung\s+|galaxy\s+)(?:s|a|z|m|note|j)\s*\d{1,3}\s*(?:ultra|plus|fe|5g)?\b/i,
+
+    // "Samsung" so'zisiz keladigan mashhur Galaxy seriyalari (faqat 2 xonali S20-S25, A10-A73, Note 10/20, Z Fold/Flip)
+    /\b(?:s2[0-6]|a[1-7]\d|note\s*(?:10|20)|z\s*(?:fold|flip)\s*\d?)\s*(?:ultra|plus|fe|5g)?\b/i,
+
+    // Redmi modellari
     /\b(?:redmi\s+(?:note\s*)?|redmi\s*note\s*)\d{1,2}[a-z]?\s*(?:pro\s*plus|pro\s*\+|pro|max|plus|s|c)?\b/i,
+
+    // Boshqa telefon brendlari
     /\b(?:xiaomi|poco|oppo|vivo|realme|honor|google\s*pixel|oneplus|huawei)\s+[a-z0-9][a-z0-9\s+-]{1,22}\b/i,
   ];
 
@@ -93,7 +116,7 @@ function findModel(text: string): string | null {
     }
   }
 
-  // Fallback: Agar birinchi qator telefon nomiga o'xshasa (emoji va belgilarni tozalab)
+  // Fallback: Birinchi qator aniq telefon brendi bilan boshlansa
   const firstLine = text
     .split("\n")
     .map((l) => l.replace(/[^\p{L}\p{N}\s+-]/gu, "").trim())
@@ -101,7 +124,7 @@ function findModel(text: string): string | null {
 
   if (
     firstLine &&
-    /(iphone|samsung|galaxy|redmi|xiaomi|poco|pixel|honor|huawei|oppo|vivo|realme)/i.test(
+    /^(iphone|samsung|galaxy|redmi|xiaomi|poco|pixel|honor|huawei|oppo|vivo|realme)\b/i.test(
       firstLine,
     )
   ) {
@@ -112,7 +135,6 @@ function findModel(text: string): string | null {
 }
 
 function findStorage(text: string): string | null {
-  // Avval 🧠 emojili qatorni tekshiramiz
   const emojiMatch = text.match(
     /🧠\s*(?:\d+\s*\/\s*)?(64|128|256|512|1024)\s*(?:gb|гб)?/i,
   );
@@ -132,7 +154,6 @@ function findStorage(text: string): string | null {
 }
 
 function findBattery(text: string): number | null {
-  // Avval 🔋 emojili qatorni tekshiramiz
   const emojiMatch = text.match(/🔋\s*(100|[1-9]?\d)\s*%?/);
   if (emojiMatch?.[1]) {
     return Number(emojiMatch[1]);
@@ -148,14 +169,12 @@ function findBattery(text: string): number | null {
 }
 
 function findPrice(text: string): number | null {
-  // Avval 💵 yoki 💰 emojili asosiy narxni olamiz (muddatli to'lov oyidan adashmaslik uchun)
   const emojiPrice = text.match(/(?:💵|💰|💲)\s*(\d[\d\s.,]*)\s*(?:\$|usd)?/i);
   if (emojiPrice?.[1]) {
     const val = Number(emojiPrice[1].replace(/[\s,]/g, ""));
     if (Number.isFinite(val) && val > 20) return val;
   }
 
-  // Muddatli to'lov qatorlarini chiqarib tashlab, asosiy narxni qidiramiz
   const linesWithoutInstallment = text
     .split("\n")
     .filter(
@@ -194,7 +213,6 @@ function findInstallment(text: string): string | null {
   let inInstallmentBlock = false;
 
   for (const line of lines) {
-    // Agar "Муддатли тулов бор" yoki "Muddatli to'lov" sarlavhasi uchrasa
     if (
       /(муддатли\s*т[уўo'o]лов|muddatli\s*to['‘’]?lov|рассрочка|nasiya)/i.test(
         line,
@@ -207,7 +225,6 @@ function findInstallment(text: string): string | null {
       continue;
     }
 
-    // Agar bo'lim ichida bo'lsak yoki qator "Бошига:" / "3 ой 59$" ko'rinishida bo'lsa
     if (
       /^(?:бошига|boshiga|первоначальный)\s*[:\-]?\s*\d+/i.test(line) ||
       /^\d{1,2}\s*(?:ой|oy|месяц\w*)\s*[:\-]?\s*\d+/i.test(line)
@@ -217,7 +234,6 @@ function findInstallment(text: string): string | null {
       continue;
     }
 
-    // Boshqa bo'lim boshlansa (masalan 📍 manzil yoki telefon raqam) to'xtatamiz
     if (inInstallmentBlock && (line.includes("📍") || /\+?998/.test(line))) {
       inInstallmentBlock = false;
     }
@@ -236,7 +252,6 @@ function findLocations(text: string): string | null {
       line.includes("📍") ||
       /(?:fillial|filial|филиал|manzil|манзил|адрес)\s*[:\-]/i.test(line)
     ) {
-      // Telegram markdown havolalari bo'lsa (masalan: (https://t.me/...)) tozalaymiz
       const cleaned = line
         .replace(/\(https?:\/\/[^\s)]+\)/gi, "")
         .replace(/https?:\/\/\S+/gi, "")
