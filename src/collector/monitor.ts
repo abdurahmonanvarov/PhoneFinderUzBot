@@ -8,14 +8,7 @@ import Database from "better-sqlite3";
 
 import { parsePhoneListing } from "../parser/parser.js";
 
-const apiId = Number(process.env.TELEGRAM_API_ID);
-const apiHash = process.env.TELEGRAM_API_HASH;
-const session = process.env.TELEGRAM_SESSION;
-const ttlDays = Number(process.env.LISTING_TTL_DAYS ?? 5);
-
-if (!apiId || !apiHash || !session) {
-  throw new Error("Telegram sozlamalari .env faylida to'liq emas!");
-}
+const ttlDays = Number((process.env.LISTING_TTL_DAYS ?? "5").trim());
 
 const db = new Database("phonefinder.db");
 db.pragma("journal_mode = WAL");
@@ -59,10 +52,6 @@ if (!colNames.has("installment")) {
 if (!colNames.has("locations")) {
   db.exec("ALTER TABLE listings ADD COLUMN locations TEXT;");
 }
-
-const client = new TelegramClient(new StringSession(session), apiId, apiHash, {
-  connectionRetries: 5,
-});
 
 const upsertListing = db.prepare(`
   INSERT INTO listings (
@@ -124,7 +113,7 @@ function processMessage(
     return false;
   }
 
-  // Kamida model va narx aniqlanishi shart
+  // Kamida model aniqlanishi shart
   if (!parsed.model) return false;
 
   const postUrl = `https://t.me/${username}/${messageId}`;
@@ -156,7 +145,7 @@ function processMessage(
   return false;
 }
 
-async function resolveChannel(channelUsername: string) {
+async function resolveChannel(client: TelegramClient, channelUsername: string) {
   const username = channelUsername.replace(/^@/, "").toLowerCase();
 
   if (resolvedUsernames.has(username)) return;
@@ -190,7 +179,7 @@ async function resolveChannel(channelUsername: string) {
   }
 }
 
-async function syncChannels() {
+async function syncChannels(client: TelegramClient) {
   if (syncing) return;
   syncing = true;
 
@@ -212,7 +201,7 @@ async function syncChannels() {
     }
 
     for (const uname of dbSet) {
-      await resolveChannel(uname);
+      await resolveChannel(client, uname);
     }
   } catch (error) {
     console.error("Kanallarni sinxronlashda xato:", error);
@@ -238,6 +227,25 @@ function cleanupOldListings() {
 }
 
 export async function startMonitor() {
+  const apiId = Number((process.env.TELEGRAM_API_ID ?? "").trim());
+  const apiHash = (process.env.TELEGRAM_API_HASH ?? "").trim();
+  const session = (process.env.TELEGRAM_SESSION ?? "").trim();
+
+  if (!apiId || !apiHash || !session) {
+    throw new Error(
+      `Telegram sozlamalari yetishmayapti! API_ID=${Boolean(apiId)}, API_HASH=${Boolean(apiHash)}, SESSION=${Boolean(session)}`,
+    );
+  }
+
+  const client = new TelegramClient(
+    new StringSession(session),
+    apiId,
+    apiHash,
+    {
+      connectionRetries: 5,
+    },
+  );
+
   console.log("PhoneFinder UZ kuzatuvchisi ishga tushmoqda...");
 
   await client.connect();
@@ -297,11 +305,11 @@ export async function startMonitor() {
     }
   }, new EditedMessage({}));
 
-  await syncChannels();
+  await syncChannels(client);
   cleanupOldListings();
 
   setInterval(() => {
-    void syncChannels();
+    void syncChannels(client);
   }, 10_000);
 
   setInterval(
