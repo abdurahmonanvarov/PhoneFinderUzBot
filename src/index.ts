@@ -716,9 +716,482 @@ bot.hears("➕ Kanal qo'shish", async (ctx) => {
   if (!isAdmin(ctx.from?.id)) return;
 
   await ctx.reply(
-    "➕ KANAL QO'SHISH\n\n" + "Kanal username'ini @ belgisi bilan yuboring:",
+    "➕ KANAL QO'SHISH\n\n" +
+      "Quyidagi buyruqdan foydalan:\n" +
+      "/addchannel @kanal_username",
     {
       reply_markup: adminKeyboard(),
     },
   );
 });
+
+bot.hears("➖ Kanal o'chirish", async (ctx) => {
+  if (!isAdmin(ctx.from?.id)) return;
+
+  await ctx.reply(
+    "➖ KANALNI O'CHIRISH\n\n" +
+      "Quyidagi buyruqdan foydalan:\n" +
+      "/removechannel @kanal_username",
+    {
+      reply_markup: adminKeyboard(),
+    },
+  );
+});
+
+bot.hears("👤 Foydalanuvchi menyusi", async (ctx) => {
+  if (!isAdmin(ctx.from?.id)) return;
+
+  await ctx.reply("Foydalanuvchi menyusi:", {
+    reply_markup: userKeyboard(),
+  });
+});
+
+// ==========================================
+// 18. TELEFON QIDIRISHNI BOSHLASH
+// ==========================================
+
+bot.hears("📱 Telefon qidirish", async (ctx) => {
+  if (!ctx.from) return;
+
+  searchStates.set(ctx.from.id, {
+    brand: "",
+    models: [],
+    model: "",
+    storage: null,
+    batteryRange: null,
+    offset: 0,
+  });
+
+  await ctx.reply("📱 PHONEFINDER UZ\n\nTelefon brendini tanlang:", {
+    reply_markup: getBrandKeyboard(),
+  });
+});
+
+// ==========================================
+// 19. BREND TANLASH
+// ==========================================
+
+bot.callbackQuery(/^pf:brand:(.+)$/, async (ctx) => {
+  const state = searchStates.get(ctx.from.id);
+  const brand = ctx.match[1];
+
+  if (!brand) {
+    await ctx.answerCallbackQuery({
+      text: "Brend tanlanmadi.",
+      show_alert: true,
+    });
+    return;
+  }
+
+  if (!state) {
+    await ctx.answerCallbackQuery({
+      text: "Qidiruvni qaytadan boshlang.",
+      show_alert: true,
+    });
+    return;
+  }
+
+  const models = getModels(brand);
+
+  if (models.length === 0) {
+    await ctx.answerCallbackQuery({
+      text: "Bu brend bo'yicha hozircha e'lon yo'q.",
+      show_alert: true,
+    });
+    return;
+  }
+
+  state.brand = brand;
+  state.models = models;
+
+  await ctx.answerCallbackQuery();
+
+  const brandLabel = BRANDS.find((item) => item.key === brand)?.label ?? brand;
+
+  await renderMessage(
+    ctx,
+    `${brandLabel} (${models.length} xil model mavjud)\n\nModelni tanlang:`,
+    getModelKeyboard(models),
+  );
+});
+
+// ==========================================
+// 20. MODEL TANLASH -> BAZADA BOR XOTIRALARNI CHIQARISH
+// ==========================================
+
+bot.callbackQuery(/^pf:model:(\d+)$/, async (ctx) => {
+  const state = searchStates.get(ctx.from.id);
+  const index = Number(ctx.match[1]);
+
+  if (!state || !state.models[index]) {
+    await ctx.answerCallbackQuery({
+      text: "Qidiruv eskirgan. Qaytadan boshlang.",
+      show_alert: true,
+    });
+    return;
+  }
+
+  state.model = state.models[index];
+  state.storage = null;
+  state.batteryRange = null;
+  state.offset = 0;
+
+  await ctx.answerCallbackQuery();
+
+  const availableStorages = getAvailableStorages(state.model);
+
+  if (availableStorages.length === 0) {
+    if (state.brand === "iphone") {
+      await renderMessage(
+        ctx,
+        `📱 Model: ${state.model}\n\n🔋 Batareya yomkostini tanlang:`,
+        getDynamicBatteryKeyboard(state.model, null),
+      );
+      return;
+    }
+
+    await showResult(ctx);
+    return;
+  }
+
+  await renderMessage(
+    ctx,
+    `📱 Model: ${state.model}\n\n🧠 Bazada mavjud xotirani tanlang:`,
+    getDynamicStorageKeyboard(state.model),
+  );
+});
+
+// ==========================================
+// 21. XOTIRA TANLASH -> BAZADA BOR YOMKOSTLARNI CHIQARISH
+// ==========================================
+
+bot.callbackQuery(/^pf:storage:(.+)$/, async (ctx) => {
+  const state = searchStates.get(ctx.from.id);
+
+  if (!state?.model) {
+    await ctx.answerCallbackQuery("Avval modelni tanlang.");
+    return;
+  }
+
+  const storage = ctx.match[1];
+
+  if (!storage) {
+    await ctx.answerCallbackQuery("Xotira tanlanmadi.");
+    return;
+  }
+
+  state.storage = storage === "all" ? null : normalizeStorageKey(storage);
+  state.batteryRange = null;
+  state.offset = 0;
+
+  await ctx.answerCallbackQuery();
+
+  if (state.brand === "iphone") {
+    const { buckets } = getAvailableBatteryBuckets(state.model, state.storage);
+
+    if (buckets.length === 0) {
+      await showResult(ctx);
+      return;
+    }
+
+    await renderMessage(
+      ctx,
+      `📱 Model: ${state.model}\n🧠 Xotira: ${state.storage ? formatStorageLabel(state.storage) : "Barchasi"}\n\n🔋 Bazada mavjud batareya yomkostini tanlang:`,
+      getDynamicBatteryKeyboard(state.model, state.storage),
+    );
+    return;
+  }
+
+  await showResult(ctx);
+});
+
+// ==========================================
+// 22. YOMKOST TANLASH (IPHONE UCHUN)
+// ==========================================
+
+bot.callbackQuery(/^pf:bat:(.+)$/, async (ctx) => {
+  const state = searchStates.get(ctx.from.id);
+
+  if (!state?.model) {
+    await ctx.answerCallbackQuery("Qidiruvni qaytadan boshlang.");
+    return;
+  }
+
+  const bat = ctx.match[1];
+
+  if (bat === "70-80") {
+    state.batteryRange = [70, 80];
+  } else if (bat === "80-90") {
+    state.batteryRange = [80, 90];
+  } else if (bat === "90-100") {
+    state.batteryRange = [90, 100];
+  } else {
+    state.batteryRange = null;
+  }
+
+  state.offset = 0;
+
+  await ctx.answerCallbackQuery();
+  await showResult(ctx);
+});
+
+// ==========================================
+// 23. KEYINGI E'LON
+// ==========================================
+
+bot.callbackQuery("pf:next", async (ctx) => {
+  const state = searchStates.get(ctx.from.id);
+
+  if (!state) {
+    await ctx.answerCallbackQuery("Qidiruvni qaytadan boshlang.");
+    return;
+  }
+
+  state.offset += 1;
+
+  await ctx.answerCallbackQuery();
+  await showResult(ctx);
+});
+
+// ==========================================
+// 24. ORQAGA QAYTISH
+// ==========================================
+
+bot.callbackQuery("pf:back:brands", async (ctx) => {
+  searchStates.set(ctx.from.id, {
+    brand: "",
+    models: [],
+    model: "",
+    storage: null,
+    batteryRange: null,
+    offset: 0,
+  });
+
+  await ctx.answerCallbackQuery();
+
+  await renderMessage(ctx, "📱 Telefon brendini tanlang:", getBrandKeyboard());
+});
+
+bot.callbackQuery("pf:back:models", async (ctx) => {
+  const state = searchStates.get(ctx.from.id);
+
+  if (!state) {
+    await ctx.answerCallbackQuery("Qidiruvni qaytadan boshlang.");
+    return;
+  }
+
+  await ctx.answerCallbackQuery();
+
+  await renderMessage(ctx, "Modelni tanlang:", getModelKeyboard(state.models));
+});
+
+bot.callbackQuery("pf:back:storage", async (ctx) => {
+  const state = searchStates.get(ctx.from.id);
+
+  if (!state) {
+    await ctx.answerCallbackQuery("Qidiruvni qaytadan boshlang.");
+    return;
+  }
+
+  await ctx.answerCallbackQuery();
+
+  await renderMessage(
+    ctx,
+    `📱 Model: ${state.model}\n\n🧠 Bazada mavjud xotirani tanlang:`,
+    getDynamicStorageKeyboard(state.model),
+  );
+});
+
+// ==========================================
+// 25. YORDAM
+// ==========================================
+
+bot.hears("ℹ️ Yordam", async (ctx) => {
+  await ctx.reply(
+    "📱 PHONEFINDER UZ\n\n" +
+      "Telefon e'lonlarini qidirish uchun:\n" +
+      "1. Telefon qidirish tugmasini bosing.\n" +
+      "2. Brend va modelni tanlang.\n" +
+      "3. Bazada mavjud xotirani belgilang (iPhone uchun yomkostni ham).\n" +
+      "4. Mos e'lonlar, narxlar, muddatli to'lov va manzillarni ko'ring.\n\n" +
+      "Sotilgan telefonlar bazadan avtomatik o'chiriladi.",
+    {
+      reply_markup: userKeyboard(),
+    },
+  );
+});
+
+// ==========================================
+// 26. KANAL QO'SHISH
+// ==========================================
+
+bot.command("addchannel", async (ctx) => {
+  if (!isAdmin(ctx.from?.id)) {
+    await ctx.reply("⛔ Admin huquqi kerak.");
+    return;
+  }
+
+  const username = ctx.match.trim().replace(/^@/, "").toLowerCase();
+
+  if (!/^[a-zA-Z0-9_]{5,32}$/.test(username)) {
+    await ctx.reply("❌ Username noto'g'ri.\n\nNamuna: /addchannel @iphone_uz");
+    return;
+  }
+
+  try {
+    db.prepare(
+      `
+      INSERT INTO channels (username)
+      VALUES (?)
+    `,
+    ).run(username);
+
+    await ctx.reply(`✅ @${username} muvaffaqiyatli qo'shildi!`, {
+      reply_markup: adminKeyboard(),
+    });
+  } catch {
+    await ctx.reply("⚠️ Bu kanal oldin qo'shilgan.");
+  }
+});
+
+// ==========================================
+// 27. KANALNI O'CHIRISH
+// ==========================================
+
+bot.command("removechannel", async (ctx) => {
+  if (!isAdmin(ctx.from?.id)) {
+    await ctx.reply("⛔ Admin huquqi kerak.");
+    return;
+  }
+
+  const username = ctx.match.trim().replace(/^@/, "").toLowerCase();
+
+  if (!/^[a-zA-Z0-9_]{5,32}$/.test(username)) {
+    await ctx.reply("Username noto'g'ri.\n\nNamuna: /removechannel @iphone_uz");
+    return;
+  }
+
+  const result = db
+    .prepare(
+      `
+      DELETE FROM channels
+      WHERE username = ?
+    `,
+    )
+    .run(username);
+
+  await ctx.reply(
+    result.changes
+      ? `🗑 @${username} o'chirildi.`
+      : "⚠️ Bunday kanal topilmadi.",
+    {
+      reply_markup: adminKeyboard(),
+    },
+  );
+});
+
+// ==========================================
+// 28. BUYRUQLAR MENYUSI
+// ==========================================
+
+bot.api
+  .setMyCommands([
+    { command: "start", description: "Botni boshlash" },
+    { command: "admin", description: "Admin panel" },
+    { command: "addchannel", description: "Kanal qo'shish" },
+    { command: "removechannel", description: "Kanalni o'chirish" },
+  ])
+  .catch((err) => {
+    console.error(
+      "Buyruqlar menyusini o'rnatishda vaqtinchalik xato:",
+      err.message,
+    );
+  });
+
+// ==========================================
+// 29. XATOLARNI USHLASH
+// ==========================================
+
+bot.catch((error) => {
+  console.error("Bot xatosi:", error);
+});
+
+// ==========================================
+// 30. BOTNI ISHGA TUSHIRISH
+// ==========================================
+
+process.on("uncaughtException", (err) => {
+  console.error("❌ Uncaught Exception:", err);
+});
+
+process.on("unhandledRejection", (reason) => {
+  console.error("❌ Unhandled Rejection:", reason);
+});
+
+async function startBotWithRetry(retries = 5) {
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      await bot.start({
+        drop_pending_updates: false,
+        onStart: (botInfo) => {
+          console.log("✅ Bot muvaffaqiyatli ishga tushdi!");
+          console.log(`Bot: @${botInfo.username}`);
+          console.log(`Admin ID: ${OWNER_ADMIN_ID}`);
+        },
+      });
+      break;
+    } catch (err: any) {
+      console.error(
+        `⚠️ bot.start() urinish #${attempt} xato berdi:`,
+        err?.message ?? err,
+      );
+      if (attempt === retries) throw err;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+}
+
+async function startBot() {
+  try {
+    const port = Number(process.env.PORT ?? 3000);
+    http
+      .createServer((_req, res) => {
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        res.end("PhoneFinder UZ is running");
+      })
+      .listen(port, "0.0.0.0", () => {
+        console.log(`🌐 Health-check server ${port}-portda ishga tushdi`);
+      });
+
+    const envChannels = (process.env.CHANNELS ?? "")
+      .split(",")
+      .map((ch) => ch.trim().replace(/^@/, "").toLowerCase())
+      .filter((ch) => /^[a-zA-Z0-9_]{5,32}$/.test(ch));
+
+    if (envChannels.length > 0) {
+      const insertChannel = db.prepare(
+        "INSERT OR IGNORE INTO channels (username) VALUES (?)",
+      );
+      for (const ch of envChannels) {
+        insertChannel.run(ch);
+      }
+
+      const placeholders = envChannels.map(() => "?").join(", ");
+      db.prepare(
+        `DELETE FROM channels WHERE LOWER(username) NOT IN (${placeholders})`,
+      ).run(...envChannels);
+    }
+
+    console.log("🚀 PhoneFinder UZ ishga tushmoqda...");
+
+    startMonitor().catch((err) => {
+      console.error("❌ Monitor xatosi (bot ishlashda davom etadi):", err);
+    });
+
+    await startBotWithRetry();
+  } catch (error) {
+    console.error("❌ Botni ishga tushirishda jiddiy xatolik:", error);
+  }
+}
+
+startBot();
